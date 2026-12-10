@@ -53,8 +53,19 @@ async function refresh() {
   return s;
 }
 
-async function run(label, fn) {
+function showLoading(title) {
+  $("loading-title").textContent = title;
+  $("loading-step").textContent = "Memulai…";
+  $("loading").hidden = false;
+}
+
+window.__TAURI__.event.listen("progress", (e) => {
+  $("loading-step").textContent = e.payload;
+});
+
+async function run(label, fn, { loading = false } = {}) {
   busy = true;
+  if (loading) showLoading(`${label}…`);
   await refresh();
   log(`${label}…`);
   try {
@@ -63,6 +74,7 @@ async function run(label, fn) {
     log(`${label} gagal: ${e}`);
   } finally {
     busy = false;
+    $("loading").hidden = true;
     await refresh();
   }
 }
@@ -109,10 +121,10 @@ $("refresh").addEventListener("click", () => refresh().catch((e) => log(String(e
 $("preview").addEventListener("click", () =>
   run("Pratinjau sync", async () => describe(await invoke("sync_now", { dryRun: true }))));
 $("sync").addEventListener("click", () =>
-  run("Sync", async () => describe(await invoke("sync_now", { dryRun: false }))));
+  run("Sync", async () => describe(await invoke("sync_now", { dryRun: false })), { loading: true }));
 for (const [btn, target] of [["to-1p", "1p"], ["to-3p", "3p"]]) {
   $(btn).addEventListener("click", () =>
-    run(`Pindah ke ${MODE_LABEL[target]}`, async () => describe(await invoke("switch_mode", { target }))));
+    run(`Pindah ke ${MODE_LABEL[target]}`, async () => describe(await invoke("switch_mode", { target })), { loading: true }));
 }
 
 refresh().catch((e) => log(String(e)));

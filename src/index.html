@@ -50,6 +50,14 @@
       <pre id="log" aria-live="polite"></pre>
     </main>
 
+    <div id="loading" class="loading" role="status" aria-live="polite" hidden>
+      <div class="loading-card">
+        <div class="spinner" aria-hidden="true"></div>
+        <p id="loading-title" class="loading-title"></p>
+        <p id="loading-step" class="loading-step"></p>
+      </div>
+    </div>
+
     <dialog id="gw-dialog" aria-labelledby="gw-title">
       <form id="gw-form" class="gw-form">
         <h2 id="gw-title">Pengaturan gateway</h2>

@@ -359,17 +359,28 @@ async fn sync_now(dry_run: bool) -> Result<sync::Report, String> {
 
 /// Quit Claude, sync sessions, set the mode, reopen Claude.
 #[tauri::command]
-async fn switch_mode(target: String) -> Result<sync::Report, String> {
+async fn switch_mode(app: tauri::AppHandle, target: String) -> Result<sync::Report, String> {
+    use tauri::Emitter;
+    let step = |s: &str| {
+        let _ = app.emit("progress", s);
+    };
     if target != "1p" && target != "3p" {
         return Err("Mode tidak dikenal".into());
     }
     if target == "3p" && !gateway_configured() {
-        return Err("Gateway belum dikonfigurasi. Di Claude: Developer → Configure Third-Party Inference → Apply Changes.".into());
+        return Err("Gateway belum dikonfigurasi. Klik ikon gear untuk mengisi URL dan API key.".into());
     }
+    step("Menutup Claude…");
     quit_claude()?;
+    step("Menyinkronkan riwayat chat…");
     let report = do_sync(false)?;
     write_mode(&target)?;
+    step("Membuka Claude…");
     launch_claude()?;
+    let start = Instant::now();
+    while !claude_running() && start.elapsed() < Duration::from_secs(30) {
+        thread::sleep(Duration::from_millis(500));
+    }
     Ok(report)
 }
 
