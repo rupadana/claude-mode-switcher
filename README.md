@@ -26,6 +26,15 @@ Isi URL dan API key statis di form aplikasi, lalu klik **Simpan**. Aplikasi menu
 - Key disimpan sebagai teks dengan izin file 0600. Claude mengenkripsinya ke Keychain saat menyimpan konfigurasi berikutnya.
 - Jangan kembali ke Subscription lewat layar sign-in Claude, karena itu mengosongkan konfigurasi gateway. Pakai tombol di aplikasi ini.
 
+## Download
+
+Ambil installer di halaman [Releases](https://github.com/rupadana/claude-mode-switcher/releases):
+
+- **Windows:** `*_x64-setup.exe`
+- **macOS:** `*_universal.dmg`. Aplikasi ini belum ditandatangani. Saat pertama dibuka, klik kanan → Open, atau jalankan `xattr -cr "/Applications/Claude Mode Switcher.app"`.
+
+Rilis baru dibuat otomatis oleh GitHub Actions setiap ada tag `v*` yang di-push. Tag harus sama dengan `version` di `src-tauri/tauri.conf.json`.
+
 ## Build
 
 Butuh Rust dan Node.js. Di Windows juga butuh Visual Studio Build Tools (C++); WebView2 sudah bawaan Windows 10/11.
