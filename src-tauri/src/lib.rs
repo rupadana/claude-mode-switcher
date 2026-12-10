@@ -16,9 +16,13 @@ fn env_path(k: &str) -> Option<PathBuf> {
     env::var_os(k).map(PathBuf::from)
 }
 
-/// First candidate that exists, else the first one.
+/// The candidate Claude used most recently (newest config.json), else the first that exists.
+/// A Store (MSIX) install may leave both the plain and the package folder behind.
 fn pick(cands: Vec<PathBuf>) -> PathBuf {
-    cands.iter().find(|p| p.exists()).cloned().unwrap_or_else(|| cands[0].clone())
+    let used = |p: &PathBuf| fs::metadata(p.join("config.json")).and_then(|m| m.modified()).ok();
+    cands.iter().filter(|p| used(p).is_some()).max_by_key(|p| used(p)).cloned()
+        .or_else(|| cands.iter().find(|p| p.exists()).cloned())
+        .unwrap_or_else(|| cands[0].clone())
 }
 
 /// Standard (subscription) Claude desktop data folder.
