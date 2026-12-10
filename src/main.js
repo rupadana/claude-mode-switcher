@@ -26,7 +26,7 @@ function describe(r) {
 async function refresh() {
   const s = await invoke("status");
   // The app runs in gateway mode only when "3p" is persisted AND a config is applied.
-  const effective = s.mode === "1p" || !s.gateway_configured ? "1p" : "3p";
+  const effective = s.mode === "3p" && s.gateway_configured ? "3p" : "1p";
   $("mode").textContent = MODE_LABEL[effective];
   $("running").textContent = s.claude_running ? "Berjalan" : "Tertutup";
   $("gwcfg").textContent = s.gateway_configured ? "Ada" : "Belum ada";

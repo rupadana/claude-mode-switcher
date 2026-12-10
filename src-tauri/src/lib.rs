@@ -187,7 +187,13 @@ fn save_gateway(url: &str, api_key: &str) -> Result<(), String> {
     if !key.is_empty() {
         cfg.insert("inferenceGatewayApiKey".into(), key.into()); // Claude encrypts it on its next save
     }
-    write_json_atomic(&path, &cfg)
+    write_json_atomic(&path, &cfg)?;
+    // Unset mode + a usable config makes Claude boot straight into gateway mode.
+    // Pin subscription so the switch happens only from the "Pindah ke Gateway" button.
+    if current_mode().is_none() {
+        write_mode("1p")?;
+    }
+    Ok(())
 }
 
 fn write_mode(mode: &str) -> Result<(), String> {
