@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="styles.css" />
+    <title>Claude Mode Switcher</title>
+    <script type="module" src="/main.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <header>
+        <h1>Claude Mode Switcher</h1>
+        <div class="header-actions">
+          <button id="refresh" class="ghost" type="button" aria-label="Muat ulang status">Muat ulang</button>
+          <button id="settings" class="ghost icon" type="button" aria-label="Pengaturan gateway" title="Pengaturan gateway">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          </button>
+        </div>
+      </header>
+
+      <section class="status" aria-live="polite">
+        <div class="row"><span>Mode Claude</span><strong id="mode">…</strong></div>
+        <div class="row"><span>Aplikasi Claude</span><strong id="running">…</strong></div>
+        <div class="row"><span>Konfigurasi gateway</span><strong id="gwcfg">…</strong></div>
+      </section>
+
+      <section class="stores">
+        <article>
+          <h2>Subscription</h2>
+          <p class="count" id="sub-count">–</p>
+          <p class="path" id="sub-path"></p>
+        </article>
+        <article>
+          <h2>Gateway</h2>
+          <p class="count" id="gw-count">–</p>
+          <p class="path" id="gw-path"></p>
+        </article>
+      </section>
+
+      <section class="actions">
+        <button id="to-1p" type="button">Pindah ke Subscription</button>
+        <button id="to-3p" type="button">Pindah ke Gateway</button>
+        <button id="sync" class="ghost" type="button">Sync riwayat sekarang</button>
+        <button id="preview" class="ghost" type="button">Lihat yang akan di-sync</button>
+      </section>
+      <p id="why" class="why" hidden></p>
+      <p class="hint">Pindah mode akan menutup Claude, menyinkronkan riwayat chat ke dua arah, lalu membuka Claude lagi di mode baru.</p>
+
+      <pre id="log" aria-live="polite"></pre>
+    </main>
+
+    <dialog id="gw-dialog" aria-labelledby="gw-title">
+      <form id="gw-form" class="gw-form">
+        <h2 id="gw-title">Pengaturan gateway</h2>
+        <label for="gw-url">URL</label>
+        <input id="gw-url" type="url" required placeholder="https://gateway.example.com" autocomplete="off" spellcheck="false" />
+        <label for="gw-key">API key (static)</label>
+        <input id="gw-key" type="password" autocomplete="off" spellcheck="false" />
+        <p id="gw-error" class="error" role="alert" hidden></p>
+        <div class="dialog-actions">
+          <button id="gw-cancel" class="ghost" type="button">Batal</button>
+          <button id="gw-save" type="submit">Simpan</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

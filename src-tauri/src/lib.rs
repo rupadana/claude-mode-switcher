@@ -1,0 +1,376 @@
+mod sync;
+
+use serde::Serialize;
+use serde_json::{Map, Value};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
+
+const GATEWAY_ORG_FALLBACK: &str = "00000000-0000-4000-8000-000000000001";
+const MSIX: [&str; 2] = ["Claude_pzs8sxrjxfjjc", "AnthropicPBC.Claude_fnn82j28hfe8t"];
+
+// ---------- paths (macOS, Windows, Linux) ----------
+
+fn env_path(k: &str) -> Option<PathBuf> {
+    env::var_os(k).map(PathBuf::from)
+}
+
+/// First candidate that exists, else the first one.
+fn pick(cands: Vec<PathBuf>) -> PathBuf {
+    cands.iter().find(|p| p.exists()).cloned().unwrap_or_else(|| cands[0].clone())
+}
+
+/// Standard (subscription) Claude desktop data folder.
+fn subscription_dir() -> PathBuf {
+    if cfg!(target_os = "windows") {
+        let mut c = vec![env_path("APPDATA").unwrap_or_default().join("Claude")];
+        if let Some(l) = env_path("LOCALAPPDATA") {
+            // MSIX install keeps data inside the package folder
+            c.extend(MSIX.iter().map(|p| l.join(format!(r"Packages\{p}\LocalCache\Roaming\Claude"))));
+        }
+        pick(c)
+    } else if cfg!(target_os = "macos") {
+        env_path("HOME").unwrap_or_default().join("Library/Application Support/Claude")
+    } else {
+        env_path("HOME").unwrap_or_default().join(".config/Claude")
+    }
+}
+
+/// Gateway (third-party) Claude desktop data folder.
+fn gateway_dir() -> PathBuf {
+    if cfg!(target_os = "windows") {
+        let l = env_path("LOCALAPPDATA").unwrap_or_default();
+        let mut c = vec![l.join("Claude-3p")];
+        c.extend(MSIX.iter().map(|p| l.join(format!(r"Packages\{p}\LocalCache\Local\Claude-3p"))));
+        pick(c)
+    } else if cfg!(target_os = "macos") {
+        env_path("HOME").unwrap_or_default().join("Library/Application Support/Claude-3p")
+    } else {
+        env_path("HOME").unwrap_or_default().join(".config/Claude-3p")
+    }
+}
+
+fn read_json(p: &Path) -> Map<String, Value> {
+    fs::read(p)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .and_then(|v: Value| v.as_object().cloned())
+        .unwrap_or_default()
+}
+
+fn str_key(m: &Map<String, Value>, k: &str) -> Option<String> {
+    m.get(k).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn count(dir: &Path) -> usize {
+    sync::session_names(dir).map(|v| v.len()).unwrap_or(0)
+}
+
+/// Org folder with the most sessions, preferring one under `account`.
+fn busiest_org(root: &Path, account: Option<&str>) -> Option<PathBuf> {
+    sync::org_dirs(root)
+        .into_iter()
+        .filter(|p| !p.to_string_lossy().contains(".pre-symlink"))
+        .max_by_key(|p| {
+            let in_acct = account.is_some_and(|a| p.parent().is_some_and(|q| q.ends_with(a)));
+            (in_acct, count(p))
+        })
+}
+
+/// Session folder of the account the subscription app last signed in with.
+fn subscription_sessions() -> Result<PathBuf, String> {
+    let dir = subscription_dir();
+    let root = dir.join("claude-code-sessions");
+    let cfg = read_json(&dir.join("config.json"));
+    if let (Some(a), Some(o)) = (str_key(&cfg, "lastKnownAccountUuid"), str_key(&cfg, "lastActiveOrgUuid")) {
+        let p = root.join(a).join(o);
+        if p.is_dir() {
+            return fs::canonicalize(&p).map_err(|e| e.to_string());
+        }
+    }
+    busiest_org(&root, None)
+        .ok_or_else(|| format!("Tidak ada folder sesi subscription di {}", root.display()))
+}
+
+fn gateway_sessions() -> Result<PathBuf, String> {
+    let dir = gateway_dir();
+    let root = dir.join("claude-code-sessions");
+    let cfg = read_json(&dir.join("config.json"));
+    let acct = str_key(&cfg, "lastKnownAccountUuid");
+    if let Some(a) = &acct {
+        let p = root.join(a).join(GATEWAY_ORG_FALLBACK);
+        if p.is_dir() && !p.is_symlink() {
+            return Ok(p);
+        }
+    }
+    busiest_org(&root, acct.as_deref()).ok_or_else(|| {
+        "Folder sesi gateway belum ada. Buka Claude di mode gateway dan buat satu sesi Code dulu.".into()
+    })
+}
+
+fn mode_file() -> PathBuf {
+    gateway_dir().join("claude_desktop_config.json")
+}
+
+fn current_mode() -> Option<String> {
+    str_key(&read_json(&mode_file()), "deploymentMode")
+}
+
+fn config_lib() -> PathBuf {
+    gateway_dir().join("configLibrary")
+}
+
+/// The config Claude applies in gateway mode (`configLibrary/<appliedId>.json`), if any.
+fn applied_config() -> Option<(PathBuf, Map<String, Value>)> {
+    let id = str_key(&read_json(&config_lib().join("_meta.json")), "appliedId")?;
+    let p = config_lib().join(format!("{id}.json"));
+    let cfg = read_json(&p);
+    Some((p, cfg))
+}
+
+/// Clearing the config in Claude's setup window leaves `{}` behind, which can't run gateway mode.
+fn gateway_configured() -> bool {
+    applied_config().is_some_and(|(_, c)| c.contains_key("inferenceProvider"))
+}
+
+fn write_json_atomic(p: &Path, v: &Map<String, Value>) -> Result<(), String> {
+    let tmp = p.with_extension("json.cms-tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(v).unwrap()).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600)); // may hold the API key
+    }
+    fs::rename(&tmp, p).map_err(|e| e.to_string())
+}
+
+/// 36-char lowercase hex id, the shape Claude expects (`/^[a-f0-9-]{36}$/`).
+fn new_config_id() -> String {
+    use std::hash::{BuildHasher, RandomState};
+    let h = |n: u64| RandomState::new().hash_one(n);
+    let x = format!("{:016x}{:016x}", h(1), h(2));
+    format!("{}-{}-4{}-a{}-{}", &x[0..8], &x[8..12], &x[13..16], &x[17..20], &x[20..32])
+}
+
+/// Same record Claude's setup window writes for a gateway with a static key.
+/// An empty `api_key` keeps the key already saved.
+fn save_gateway(url: &str, api_key: &str) -> Result<(), String> {
+    let url = url.trim().trim_end_matches('/');
+    if !(url.starts_with("https://") || url.starts_with("http://")) {
+        return Err("URL harus diawali https:// atau http://".into());
+    }
+    let (path, mut cfg) = match applied_config() {
+        Some(x) => x,
+        None => {
+            let id = new_config_id();
+            fs::create_dir_all(config_lib()).map_err(|e| e.to_string())?;
+            let meta: Map<String, Value> = serde_json::from_value(serde_json::json!({
+                "appliedId": id, "entries": [{"id": id, "name": "Default"}]
+            })).unwrap();
+            write_json_atomic(&config_lib().join("_meta.json"), &meta)?;
+            (config_lib().join(format!("{id}.json")), Map::new())
+        }
+    };
+    let key = api_key.trim();
+    if key.is_empty() && !cfg.contains_key("inferenceGatewayApiKey") {
+        return Err("API key wajib diisi".into());
+    }
+    cfg.insert("inferenceProvider".into(), "gateway".into());
+    cfg.insert("inferenceGatewayBaseUrl".into(), url.into());
+    cfg.insert("inferenceCredentialKind".into(), "static".into());
+    cfg.insert("inferenceGatewayAuthScheme".into(), "bearer".into());
+    if !key.is_empty() {
+        cfg.insert("inferenceGatewayApiKey".into(), key.into()); // Claude encrypts it on its next save
+    }
+    write_json_atomic(&path, &cfg)
+}
+
+fn write_mode(mode: &str) -> Result<(), String> {
+    let p = mode_file();
+    let mut cfg = read_json(&p);
+    cfg.insert("deploymentMode".into(), Value::String(mode.into()));
+    fs::create_dir_all(gateway_dir()).map_err(|e| e.to_string())?;
+    write_json_atomic(&p, &cfg)
+}
+
+// ---------- Claude desktop process control ----------
+
+fn sh(cmd: &str, args: &[&str]) -> Option<String> {
+    let mut c = Command::new(cmd);
+    c.args(args);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
+    let out = c.output().ok()?;
+    Some(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+const MAC_BUNDLE: &str = "com.anthropic.claudefordesktop";
+// The desktop app only: on Windows the Claude Code CLI is also claude.exe.
+const WIN_FILTER: &str = "Get-Process claude -ErrorAction SilentlyContinue | Where-Object { $_.Path -like '*AnthropicClaude*' -or $_.Path -like '*WindowsApps*Claude*' }";
+
+fn claude_running() -> bool {
+    if cfg!(target_os = "windows") {
+        sh("powershell", &["-NoProfile", "-Command", &format!("({WIN_FILTER}).Count")])
+            .is_some_and(|s| s.trim().parse::<u32>().unwrap_or(0) > 0)
+    } else if cfg!(target_os = "macos") {
+        sh("osascript", &["-e", &format!("application id \"{MAC_BUNDLE}\" is running")]).is_some_and(|s| s.trim() == "true")
+    } else {
+        sh("pgrep", &["-x", "claude-desktop"]).is_some_and(|s| !s.trim().is_empty())
+    }
+}
+
+fn wait_closed(secs: u64) -> bool {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(secs) {
+        if !claude_running() {
+            thread::sleep(Duration::from_millis(800)); // let it finish flushing files
+            return true;
+        }
+        thread::sleep(Duration::from_millis(500));
+    }
+    false
+}
+
+/// Ask Claude to quit normally. On Windows a Claude sitting only in the tray ignores
+/// that, so after 10 s it is force-closed (its session files are saved as it goes).
+fn quit_claude() -> Result<(), String> {
+    if !claude_running() {
+        return Ok(());
+    }
+    if cfg!(target_os = "windows") {
+        let ps = |cmd: &str| sh("powershell", &["-NoProfile", "-Command", &format!("{WIN_FILTER} | ForEach-Object {{ {cmd} }}")]);
+        ps("$_.CloseMainWindow() | Out-Null; taskkill /PID $_.Id | Out-Null");
+        if wait_closed(10) {
+            return Ok(());
+        }
+        ps("Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue");
+        if wait_closed(10) {
+            return Ok(());
+        }
+    } else {
+        if cfg!(target_os = "macos") {
+            sh("osascript", &["-e", &format!("tell application id \"{MAC_BUNDLE}\" to quit")]);
+        } else {
+            sh("pkill", &["-TERM", "-x", "claude-desktop"]);
+        }
+        if wait_closed(30) {
+            return Ok(());
+        }
+    }
+    Err("Claude belum tertutup. Tutup Claude secara manual (juga dari tray/menu bar), lalu coba lagi.".into())
+}
+
+fn launch_claude() -> Result<(), String> {
+    let ok = if cfg!(target_os = "windows") {
+        let squirrel = env_path("LOCALAPPDATA").unwrap_or_default().join(r"AnthropicClaude\claude.exe");
+        if squirrel.exists() {
+            Command::new(squirrel).spawn().is_ok()
+        } else {
+            Command::new("cmd").args(["/C", "start", "", "claude://"]).spawn().is_ok()
+        }
+    } else if cfg!(target_os = "macos") {
+        Command::new("open").args(["-b", MAC_BUNDLE]).status().is_ok_and(|s| s.success())
+    } else {
+        Command::new("claude-desktop").spawn().is_ok()
+    };
+    if ok { Ok(()) } else { Err("Gagal membuka Claude. Buka secara manual.".into()) }
+}
+
+// ---------- commands ----------
+
+#[derive(Serialize)]
+struct Side {
+    path: Option<String>,
+    sessions: usize,
+    error: Option<String>,
+}
+
+fn side(r: Result<PathBuf, String>) -> Side {
+    match r {
+        Ok(p) => Side { sessions: count(&p), path: Some(p.display().to_string()), error: None },
+        Err(e) => Side { path: None, sessions: 0, error: Some(e) },
+    }
+}
+
+#[derive(Serialize)]
+struct Status {
+    mode: Option<String>,
+    claude_running: bool,
+    gateway_configured: bool,
+    gateway_url: Option<String>,
+    gateway_has_key: bool,
+    subscription: Side,
+    gateway: Side,
+}
+
+#[tauri::command]
+fn status() -> Status {
+    Status {
+        mode: current_mode(),
+        claude_running: claude_running(),
+        gateway_configured: gateway_configured(),
+        gateway_url: applied_config().and_then(|(_, c)| str_key(&c, "inferenceGatewayBaseUrl")),
+        gateway_has_key: applied_config().is_some_and(|(_, c)| c.contains_key("inferenceGatewayApiKey")),
+        subscription: side(subscription_sessions()),
+        gateway: side(gateway_sessions()),
+    }
+}
+
+fn do_sync(dry_run: bool) -> Result<sync::Report, String> {
+    let sub = subscription_sessions()?;
+    let gw = gateway_sessions()?;
+    let other = sync::other_account_sessions(&subscription_dir().join("claude-code-sessions"), &sub);
+    sync::sync(&sub, &gw, &other, dry_run).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn sync_now(dry_run: bool) -> Result<sync::Report, String> {
+    if !dry_run && claude_running() {
+        return Err("Tutup Claude dulu, atau pakai tombol pindah mode (otomatis menutup Claude).".into());
+    }
+    do_sync(dry_run)
+}
+
+/// Quit Claude, sync sessions, set the mode, reopen Claude.
+#[tauri::command]
+async fn switch_mode(target: String) -> Result<sync::Report, String> {
+    if target != "1p" && target != "3p" {
+        return Err("Mode tidak dikenal".into());
+    }
+    if target == "3p" && !gateway_configured() {
+        return Err("Gateway belum dikonfigurasi. Di Claude: Developer → Configure Third-Party Inference → Apply Changes.".into());
+    }
+    quit_claude()?;
+    let report = do_sync(false)?;
+    write_mode(&target)?;
+    launch_claude()?;
+    Ok(report)
+}
+
+#[tauri::command]
+async fn set_gateway(url: String, api_key: String) -> Result<(), String> {
+    save_gateway(&url, &api_key)
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![status, sync_now, switch_mode, set_gateway])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod real_data {
+    /// Dry run against this machine's real folders: `cargo test -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn dry_run_on_this_machine() {
+        let s = super::status();
+        println!("mode={:?} running={} gateway_configured={}", s.mode, s.claude_running, s.gateway_configured);
+        println!("sub={:?} ({})\ngw={:?} ({})", s.subscription.path, s.subscription.sessions, s.gateway.path, s.gateway.sessions);
+        println!("{:?}", super::do_sync(true));
+        println!("new id: {}", super::new_config_id());
+    }
+}
