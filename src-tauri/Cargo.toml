@@ -1,6 +1,6 @@
 [package]
 name = "claude-mode-switcher"
-version = "0.1.1"
+version = "0.1.2"
 description = "Switch Claude desktop between subscription and gateway mode, with session sync"
 authors = ["you"]
 edition = "2024"

@@ -101,3 +101,7 @@ dialog::backdrop { background: rgb(0 0 0 / 0.35); }
 .gw-form input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .gw-form .error { margin: 4px 0 0; color: var(--error); font-size: 12px; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+
+.gw-form label.check { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--fg); font-size: 13px; cursor: pointer; }
+.gw-form label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
+.gw-form label.check small { color: var(--muted); }

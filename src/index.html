@@ -57,6 +57,10 @@
         <input id="gw-url" type="url" required placeholder="https://gateway.example.com" autocomplete="off" spellcheck="false" />
         <label for="gw-key">API key (static)</label>
         <input id="gw-key" type="password" autocomplete="off" spellcheck="false" />
+        <label class="check" for="dev-mode">
+          <input id="dev-mode" type="checkbox" />
+          <span>Developer mode Claude <small>(berlaku setelah Claude dibuka ulang)</small></span>
+        </label>
         <p id="gw-error" class="error" role="alert" hidden></p>
         <div class="dialog-actions">
           <button id="gw-cancel" class="ghost" type="button">Batal</button>

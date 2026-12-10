@@ -73,9 +73,22 @@ function openSettings() {
   $("gw-key").placeholder = last?.gateway_has_key ? "Tersimpan. Kosongkan jika tidak diubah" : "sk-...";
   $("gw-key").required = !last?.gateway_has_key;
   $("gw-error").hidden = true;
+  $("dev-mode").checked = !!last?.dev_mode;
   $("gw-dialog").showModal();
 }
 $("settings").addEventListener("click", openSettings);
+$("dev-mode").addEventListener("change", async (e) => {
+  const enabled = e.target.checked;
+  try {
+    await invoke("set_dev_mode", { enabled });
+    log(`Developer mode ${enabled ? "dinyalakan" : "dimatikan"}. Berlaku setelah Claude dibuka ulang.`);
+    await refresh();
+  } catch (err) {
+    e.target.checked = !enabled;
+    $("gw-error").textContent = String(err);
+    $("gw-error").hidden = false;
+  }
+});
 $("gw-cancel").addEventListener("click", () => $("gw-dialog").close());
 $("gw-form").addEventListener("submit", async (e) => {
   e.preventDefault();

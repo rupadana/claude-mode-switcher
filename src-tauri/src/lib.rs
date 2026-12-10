@@ -198,6 +198,25 @@ fn write_mode(mode: &str) -> Result<(), String> {
     write_json_atomic(&p, &cfg)
 }
 
+/// Help → Troubleshooting → Enable Developer Mode writes this file in each data folder.
+fn dev_settings(dir: &Path) -> PathBuf {
+    dir.join("developer_settings.json")
+}
+
+fn dev_mode() -> bool {
+    [subscription_dir(), gateway_dir()]
+        .iter()
+        .all(|d| read_json(&dev_settings(d)).get("allowDevTools").and_then(Value::as_bool) == Some(true))
+}
+
+fn set_dev_mode_in(dir: &Path, on: bool) -> Result<(), String> {
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let p = dev_settings(dir);
+    let mut cfg = read_json(&p);
+    cfg.insert("allowDevTools".into(), Value::Bool(on));
+    write_json_atomic(&p, &cfg)
+}
+
 // ---------- Claude desktop process control ----------
 
 fn sh(cmd: &str, args: &[&str]) -> Option<String> {
@@ -304,6 +323,7 @@ struct Status {
     gateway_configured: bool,
     gateway_url: Option<String>,
     gateway_has_key: bool,
+    dev_mode: bool,
     subscription: Side,
     gateway: Side,
 }
@@ -316,6 +336,7 @@ fn status() -> Status {
         gateway_configured: gateway_configured(),
         gateway_url: applied_config().and_then(|(_, c)| str_key(&c, "inferenceGatewayBaseUrl")),
         gateway_has_key: applied_config().is_some_and(|(_, c)| c.contains_key("inferenceGatewayApiKey")),
+        dev_mode: dev_mode(),
         subscription: side(subscription_sessions()),
         gateway: side(gateway_sessions()),
     }
@@ -357,10 +378,17 @@ async fn set_gateway(url: String, api_key: String) -> Result<(), String> {
     save_gateway(&url, &api_key)
 }
 
+/// Takes effect the next time Claude starts.
+#[tauri::command]
+async fn set_dev_mode(enabled: bool) -> Result<(), String> {
+    set_dev_mode_in(&subscription_dir(), enabled)?;
+    set_dev_mode_in(&gateway_dir(), enabled)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![status, sync_now, switch_mode, set_gateway])
+        .invoke_handler(tauri::generate_handler![status, sync_now, switch_mode, set_gateway, set_dev_mode])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
