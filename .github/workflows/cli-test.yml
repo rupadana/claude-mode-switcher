@@ -1,0 +1,67 @@
+name: CLI test
+
+# Builds the installer, installs it silently, and runs the command-line mode.
+on: workflow_dispatch
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.platform }}
+    env:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+      - run: npm ci
+
+      - name: Build, install from dmg, run CLI (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          npm run tauri build -- --bundles dmg
+          DMG=$(ls src-tauri/target/release/bundle/dmg/*.dmg)
+          MNT=$(hdiutil attach -nobrowse "$DMG" | tail -1 | cut -f3)
+          cp -R "$MNT/Claude Mode Switcher.app" /Applications/
+          hdiutil detach "$MNT"
+          CMS="/Applications/Claude Mode Switcher.app/Contents/MacOS/claude-mode-switcher"
+          if "$CMS" switch gateway; then echo "expected failure without gateway"; exit 1; fi
+          "$CMS" set-gateway --url https://gw.example.test --key sk-test
+          "$CMS" dev-mode on
+          "$CMS" status | tee status.json
+          jq -e '.gateway_configured and .gateway_has_key and .dev_mode and .mode=="1p"' status.json
+
+      - name: Build, install silently, run CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          npm run tauri build -- --bundles nsis
+          if ($LASTEXITCODE) { exit 1 }
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $cms = Get-ChildItem "$env:LOCALAPPDATA\Claude Mode Switcher\*.exe" | Where-Object Name -notlike 'uninstall*' | Select-Object -First 1
+          "installed: $($cms.FullName)"
+          $out = & $cms.FullName switch gateway 2>&1 | Out-String
+          "switch without gateway -> exit $LASTEXITCODE`n$out"
+          if ($LASTEXITCODE -ne 1) { exit 1 }
+          & $cms.FullName set-gateway --url https://gw.example.test --key sk-test | Out-String
+          if ($LASTEXITCODE) { exit 1 }
+          & $cms.FullName dev-mode on | Out-String
+          if ($LASTEXITCODE) { exit 1 }
+          $status = & $cms.FullName status | Out-String
+          $status
+          $s = $status | ConvertFrom-Json
+          if (-not ($s.gateway_configured -and $s.gateway_has_key -and $s.dev_mode -and $s.mode -eq '1p')) { exit 1 }
+          Get-Content "$env:LOCALAPPDATA\Claude-3p\claude_desktop_config.json"

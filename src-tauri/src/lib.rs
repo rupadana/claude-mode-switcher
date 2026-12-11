@@ -363,24 +363,19 @@ async fn sync_now(dry_run: bool) -> Result<sync::Report, String> {
     do_sync(dry_run)
 }
 
-/// Quit Claude, sync sessions, set the mode, reopen Claude.
-#[tauri::command]
-async fn switch_mode(app: tauri::AppHandle, target: String) -> Result<sync::Report, String> {
-    use tauri::Emitter;
-    let step = |s: &str| {
-        let _ = app.emit("progress", s);
-    };
+/// Quit Claude, sync sessions, set the mode, reopen Claude. `step` reports progress.
+fn do_switch(target: &str, step: &dyn Fn(&str)) -> Result<sync::Report, String> {
     if target != "1p" && target != "3p" {
         return Err("Mode tidak dikenal".into());
     }
     if target == "3p" && !gateway_configured() {
-        return Err("Gateway belum dikonfigurasi. Klik ikon gear untuk mengisi URL dan API key.".into());
+        return Err("Gateway belum dikonfigurasi. Isi URL dan API key dulu (ikon gear, atau perintah set-gateway).".into());
     }
     step("Menutup Claude…");
     quit_claude()?;
     step("Menyinkronkan riwayat chat…");
     let report = do_sync(false)?;
-    write_mode(&target)?;
+    write_mode(target)?;
     step("Membuka Claude…");
     launch_claude()?;
     let start = Instant::now();
@@ -391,6 +386,19 @@ async fn switch_mode(app: tauri::AppHandle, target: String) -> Result<sync::Repo
 }
 
 #[tauri::command]
+async fn switch_mode(app: tauri::AppHandle, target: String) -> Result<sync::Report, String> {
+    use tauri::Emitter;
+    do_switch(&target, &|s| {
+        let _ = app.emit("progress", s);
+    })
+}
+
+fn set_dev_mode_all(enabled: bool) -> Result<(), String> {
+    set_dev_mode_in(&subscription_dir(), enabled)?;
+    set_dev_mode_in(&gateway_dir(), enabled)
+}
+
+#[tauri::command]
 async fn set_gateway(url: String, api_key: String) -> Result<(), String> {
     save_gateway(&url, &api_key)
 }
@@ -398,8 +406,7 @@ async fn set_gateway(url: String, api_key: String) -> Result<(), String> {
 /// Takes effect the next time Claude starts.
 #[tauri::command]
 async fn set_dev_mode(enabled: bool) -> Result<(), String> {
-    set_dev_mode_in(&subscription_dir(), enabled)?;
-    set_dev_mode_in(&gateway_dir(), enabled)
+    set_dev_mode_all(enabled)
 }
 
 #[derive(Serialize)]
@@ -427,6 +434,97 @@ async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
     update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
     let _ = app.emit("progress", "Membuka ulang aplikasi…");
     app.restart();
+}
+
+// ---------- command line (for scripted setup, no window) ----------
+
+const USAGE: &str = "Pemakaian:
+  claude-mode-switcher status
+  claude-mode-switcher set-gateway --url <URL> --key <API_KEY>
+  claude-mode-switcher dev-mode on|off
+  claude-mode-switcher switch gateway|subscription
+  claude-mode-switcher sync [--dry-run]
+Tanpa argumen: membuka jendela aplikasi.";
+
+/// A GUI-subsystem exe has no console on Windows; borrow the parent's so output shows.
+#[cfg(windows)]
+fn attach_console() {
+    unsafe extern "system" {
+        fn GetStdHandle(n: u32) -> isize;
+        fn AttachConsole(pid: u32) -> i32;
+    }
+    const STD_OUTPUT_HANDLE: u32 = -11i32 as u32;
+    unsafe {
+        if GetStdHandle(STD_OUTPUT_HANDLE) == 0 {
+            AttachConsole(u32::MAX); // ATTACH_PARENT_PROCESS
+        }
+    }
+}
+#[cfg(not(windows))]
+fn attach_console() {}
+
+fn json<T: Serialize>(v: &T) -> String {
+    serde_json::to_string_pretty(v).unwrap()
+}
+
+fn cli_run(args: &[String]) -> Result<String, String> {
+    let flag = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
+    let arg1 = args.get(1).map(String::as_str);
+    match args[0].as_str() {
+        "status" => Ok(json(&status())),
+        "set-gateway" => {
+            let url = flag("--url").ok_or(format!("--url wajib diisi\n{USAGE}"))?;
+            save_gateway(&url, &flag("--key").unwrap_or_default())?;
+            Ok("Konfigurasi gateway tersimpan.".into())
+        }
+        "dev-mode" => {
+            let on = match arg1 {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err(USAGE.into()),
+            };
+            set_dev_mode_all(on)?;
+            Ok(format!("Developer mode {}. Berlaku setelah Claude dibuka ulang.", if on { "aktif" } else { "mati" }))
+        }
+        "switch" => {
+            let target = match arg1 {
+                Some("gateway" | "3p") => "3p",
+                Some("subscription" | "1p") => "1p",
+                _ => return Err(USAGE.into()),
+            };
+            do_switch(target, &|s| println!("{s}")).map(|r| json(&r))
+        }
+        "sync" => {
+            let dry = args.iter().any(|a| a == "--dry-run");
+            if !dry && claude_running() {
+                return Err("Tutup Claude dulu, atau pakai perintah switch (otomatis menutup Claude).".into());
+            }
+            do_sync(dry).map(|r| json(&r))
+        }
+        "help" | "--help" | "-h" => Ok(USAGE.into()),
+        other => Err(format!("Perintah tidak dikenal: {other}\n{USAGE}")),
+    }
+}
+
+/// Runs a command-line request and returns its exit code, or None to open the window.
+pub fn cli() -> Option<i32> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let first = args.first()?;
+    // Launchers may pass their own flags (e.g. macOS -psn_…); those open the window.
+    if first.starts_with('-') && !matches!(first.as_str(), "-h" | "--help") {
+        return None;
+    }
+    attach_console();
+    match cli_run(&args) {
+        Ok(out) => {
+            println!("{out}");
+            Some(0)
+        }
+        Err(e) => {
+            eprintln!("Error: {e}");
+            Some(1)
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
