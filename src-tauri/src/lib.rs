@@ -402,10 +402,38 @@ async fn set_dev_mode(enabled: bool) -> Result<(), String> {
     set_dev_mode_in(&gateway_dir(), enabled)
 }
 
+#[derive(Serialize)]
+struct UpdateInfo {
+    version: String,
+    current: String,
+}
+
+/// Looks at latest.json on the newest GitHub release.
+#[tauri::command]
+async fn check_update(app: tauri::AppHandle) -> Result<Option<UpdateInfo>, String> {
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?;
+    Ok(update.map(|u| UpdateInfo { version: u.version.clone(), current: u.current_version.clone() }))
+}
+
+/// Downloads the signed update, installs it, and restarts the app.
+#[tauri::command]
+async fn install_update(app: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Emitter;
+    use tauri_plugin_updater::UpdaterExt;
+    let update = app.updater().map_err(|e| e.to_string())?.check().await.map_err(|e| e.to_string())?
+        .ok_or("Sudah versi terbaru")?;
+    let _ = app.emit("progress", format!("Mengunduh v{}…", update.version));
+    update.download_and_install(|_, _| {}, || {}).await.map_err(|e| e.to_string())?;
+    let _ = app.emit("progress", "Membuka ulang aplikasi…");
+    app.restart();
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![status, sync_now, switch_mode, set_gateway, set_dev_mode])
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .invoke_handler(tauri::generate_handler![status, sync_now, switch_mode, set_gateway, set_dev_mode, check_update, install_update])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }

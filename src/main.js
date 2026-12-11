@@ -127,5 +127,19 @@ for (const [btn, target] of [["to-1p", "1p"], ["to-3p", "3p"]]) {
     run(`Pindah ke ${MODE_LABEL[target]}`, async () => describe(await invoke("switch_mode", { target })), { loading: true }));
 }
 
+async function checkUpdate() {
+  try {
+    const u = await invoke("check_update");
+    if (!u) return;
+    $("update-text").textContent = `Versi baru v${u.version} tersedia (sekarang v${u.current}).`;
+    $("update").hidden = false;
+  } catch (e) {
+    log(`Cek update gagal: ${e}`);
+  }
+}
+$("update-btn").addEventListener("click", () =>
+  run("Update aplikasi", async () => (await invoke("install_update"), "selesai"), { loading: true }));
+
 refresh().catch((e) => log(String(e)));
+checkUpdate();
 setInterval(() => !busy && refresh().catch(() => {}), 5000);
