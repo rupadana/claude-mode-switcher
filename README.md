@@ -35,6 +35,40 @@ Ambil installer di halaman [Releases](https://github.com/rupadana/claude-mode-sw
 
 Rilis baru dibuat otomatis oleh GitHub Actions setiap ada tag `v*` yang di-push. Tag harus sama dengan `version` di `src-tauri/tauri.conf.json`.
 
+## Pemasangan dan pengaturan lewat terminal
+
+Semua langkah bisa dijalankan tanpa klik, misalnya oleh AI di laptop lain.
+
+macOS:
+
+```bash
+curl -L -o /tmp/cms.dmg "$(curl -s https://api.github.com/repos/rupadana/claude-mode-switcher/releases/latest | grep -o 'https://[^"]*universal.dmg')"
+MNT=$(hdiutil attach -nobrowse /tmp/cms.dmg | tail -1 | cut -f3)
+cp -R "$MNT/Claude Mode Switcher.app" /Applications/ && hdiutil detach "$MNT"
+CMS="/Applications/Claude Mode Switcher.app/Contents/MacOS/claude-mode-switcher"
+```
+
+Windows (PowerShell):
+
+```powershell
+$url = (irm https://api.github.com/repos/rupadana/claude-mode-switcher/releases/latest).assets.browser_download_url | ? { $_ -like '*-setup.exe' }
+iwr $url -OutFile $env:TEMP\cms-setup.exe
+Start-Process $env:TEMP\cms-setup.exe -ArgumentList '/S' -Wait
+$CMS = "$env:LOCALAPPDATA\Claude Mode Switcher\claude-mode-switcher.exe"
+```
+
+Perintah (di Windows: `& $CMS ... | Out-String` supaya output tampil dan PowerShell menunggu):
+
+```
+$CMS set-gateway --url <URL> --key <API_KEY>
+$CMS dev-mode on
+$CMS switch gateway        # atau: switch subscription
+$CMS status                # JSON
+$CMS sync [--dry-run]
+```
+
+Tanpa argumen, aplikasi membuka jendela seperti biasa.
+
 ## Build
 
 Butuh Rust dan Node.js. Di Windows juga butuh Visual Studio Build Tools (C++); WebView2 sudah bawaan Windows 10/11.
